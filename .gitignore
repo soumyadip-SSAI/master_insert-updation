@@ -1,0 +1,24 @@
+# Whitelist: this folder also holds notebooks, workbooks and data that are not
+# committed. Only the push code and master_tables_to_push/ are tracked.
+/*
+!/.gitignore
+!/.env.example
+!/README.md
+!/requirements.txt
+!/push_vendor_tables.py
+!/vendor_push/
+!/master_tables_to_push/
+
+# Secrets: DB settings (.env.example is the committed template)
+.env
+
+# Run output (logs + rows returned by the DB)
+push_reports/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Office lock files
+.~lock.*#
+~$*
