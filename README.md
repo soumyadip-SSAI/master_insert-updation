@@ -11,19 +11,27 @@ Only the listed columns are sent; the DB fills the rest.
 
 `master_tables_prod_db/` is the snapshot of the prod tables the to-push rows were built against.
 
+**Other source files:** `--file-suffix 2` reads `<table>_to_push2.csv` instead (any suffix works), e.g.
+`master_survey_vendor_piu_to_push2.csv` and `master_survey_vendor_upc_to_push2.csv`. Such a file may be in the
+DB-table layout (`id, vendor_id, piu_id, created_at` / `... is_active`) without the name columns.
+
 ## What a run checks
 
 1. **CSV (before any DB connection):**
-   - required columns are present;
+   - blank lines (every cell empty) are skipped;
+   - the id / key columns are present; the name columns are optional;
    - ids are UUIDs;
    - dates are YYYY-MM-DD or DD-MM-YYYY, and an empty date becomes NULL;
    - an end date is not before its start date;
    - no duplicate keys.
 2. **DB (in one transaction for all three tables):**
    - every id exists in its master table: `master_survey_vendor`, `master_piu`, `master_region_zone` or `master_upc_project`;
-   - the name in the CSV (vendor_name, piu_name, region_name, upc) matches the master's name for that id;
+   - the name in the CSV (vendor_name, piu_name, region_name, upc) matches the master's name for that id,
+     when the CSV has that column (without it, only the id is checked);
    - rows already in the table are skipped;
-   - the rest are inserted with `RETURNING *`, and `id` / `created_at` must come back filled.
+   - the rest are inserted with `RETURNING *`, and `id` / `created_at` must come back filled;
+   - a CSV column that isn't sent (`id`, `created_at`, `is_active`) must, where the CSV gives a value, equal what
+     the DB filled (e.g. `is_active` TRUE).
 3. **Dry run (the default):** rolled back. **`--execute`:** committed. Either way, any error rolls back all three tables.
 
 Each run writes `push_reports/<UTC stamp>_<dry_run|execute>/`. It holds `run.log`, plus one `<table>.csv` per table with the rows the DB returned, including the new ids. On a dry run those ids were rolled back.
