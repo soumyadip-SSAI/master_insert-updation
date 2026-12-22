@@ -184,13 +184,37 @@ def _q(name: str) -> str:
 
 
 def column_info(conn, schema: str, table: str) -> dict:
-    """{column: (data_type, column_default)} of the DB table; error if the table does not exist."""
+    """{column: (data_type, column_default, size)} of the DB table; error if the table does not exist.
+    size: (precision, scale) of a numeric(p,s), the length of a varchar(n) / char(n), else None."""
     rows = conn.execute(text(
-        "SELECT column_name, data_type, column_default FROM information_schema.columns "
+        "SELECT column_name, data_type, column_default, numeric_precision, numeric_scale, character_maximum_length "
+        "FROM information_schema.columns "
         "WHERE table_schema = :s AND table_name = :t ORDER BY ordinal_position"), {"s": schema, "t": table}).all()
     if not rows:
         raise ValueError(f"table {schema}.{table} not found")
-    return {r[0]: (r[1], r[2]) for r in rows}
+    out = {}
+    for name, data_type, default, precision, scale, max_len in rows:
+        size = None
+        if data_type == "numeric" and precision is not None:
+            size = (int(precision), int(scale or 0))
+        elif max_len is not None:
+            size = int(max_len)
+        out[name] = (data_type, default, size)
+    return out
+
+
+def check_size(value, data_type: str, size, column: str) -> None:
+    """A converted value must fit numeric(p,s) (rounded to s places, below 10^(p-s)) or varchar(n)."""
+    if value is None or size is None:
+        return
+    if data_type == "numeric":
+        precision, scale = size
+        rounded = value.quantize(decimal.Decimal(1).scaleb(-scale), rounding=decimal.ROUND_HALF_UP)
+        if abs(rounded) >= decimal.Decimal(10) ** (precision - scale):
+            raise ValueError(f"column {column}: {value} is too large for numeric({precision},{scale}) "
+                             f"(must be below {10 ** (precision - scale)})")
+    elif isinstance(value, str) and len(value) > size:
+        raise ValueError(f"column {column}: text of {len(value)} characters, the column holds {size}")
 
 
 def _ids_in(conn, schema: str, table: str, ids) -> set:
@@ -236,17 +260,24 @@ def push(conn, schema: str, p: Prepared, add_columns: bool = False) -> Result:
     res = Result(csv_rows=len(p.updates) + len(p.inserts), id_rows=len(p.updates))
 
     # every CSV value must fit its DB column type: list all that don't (not only the first) and stop
+    # (and fit its size: numeric(p,s), varchar(n))
     bad = []
     for r in p.updates + p.inserts:
         for c in p.columns:
+            where = f"{' / '.join(str(r[k]) for k in t.key)}: {c} = {str(r[c])[:60]!r}"
             try:
-                to_value(r[c], types[c], c)
+                value = to_value(r[c], types[c], c)
             except ValueError:
-                bad.append(f"{' / '.join(str(r[k]) for k in t.key)}: {c} = {str(r[c])[:60]!r} ({types[c]})")
+                bad.append(f"{where} ({types[c]})")
+                continue
+            try:
+                check_size(value, types[c], info[c][2], c)
+            except ValueError as e:
+                bad.append(f"{where} ({str(e).split(': ', 1)[1]})")
     if bad:
         for b in bad[:60]:
             log.error("  %s", b)
-        raise ValueError(f"{t.table}: {len(bad)} CSV value(s) do not fit their DB column type (listed above)")
+        raise ValueError(f"{t.table}: {len(bad)} CSV value(s) do not fit their DB column type / size (listed above)")
 
     db = {str(r["id"]): dict(r) for r in conn.execute(text(f"SELECT * FROM {tbl}")).mappings()}
     res.db_rows_before = len(db)
