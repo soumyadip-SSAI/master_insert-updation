@@ -58,3 +58,37 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # first tim
 - `vendor_push/config.py`, `db.py`, `source.py`: `.env` settings, DB engine, CSV reading and value cleaning.
 
 To add a table, write a module with a `LinkTable` and register it in `vendor_push/__init__.py`.
+
+
+# Master tables: update by id, insert without id (`upsert_master_tables.py`)
+
+For `master_ae_ie`, `master_contractor`, `master_piu`, `master_piu_region` and `master_piu_zone`, in that order.
+The source is a folder of `<table>.csv` files in the DB-table layout (e.g. `master_tables_to_push/master_upsert_2026-12-22/`).
+A table without a CSV there is left out; `--table` picks tables.
+
+| CSV row | What happens |
+|---|---|
+| `id` given | That DB row gets the CSV value of every column that differs; `updated_at = now()`. Columns not in the CSV are left alone. An id that is not in the table stops the run. |
+| `id` empty | Inserted with the CSV columns that have a value; the DB fills `id`, `created_at`, `updated_at`. If its key is already in the table it is skipped (listed in `<table>_skipped.csv` with `existing_id`). |
+
+- **Keys:** `ae_ie_name`, `contractor_name`, `piu_name`, `piu_id + region_id`, `piu_id + zone_id + source_system`
+  (trimmed, single-spaced, case-insensitive). A key twice in one CSV is an error.
+- **Compared by column type:** booleans in any spelling (`True` / `t` / `1`), UUIDs in any case, numbers as numbers,
+  text trimmed and single-spaced (empty = NULL). A case change in text counts as a change. `created_at` /
+  `updated_at` in the CSV are never sent.
+- **References:** `piu_id` must be in `master_piu`, `region_id` in `master_region_zone`, `zone_id` in `master_zone`.
+- **One transaction** for all tables. A dry run (the default) rolls back; `--execute` commits. Any error rolls back
+  everything.
+- **Reports** go to `push_reports/<UTC stamp>_upsert_<dry_run|execute>/`. That holds `run.log`, and per table
+  `_changes.csv` (one line per changed cell), `_before_update.csv` (a backup of the DB rows), `_after_update.csv`,
+  `_inserted.csv` (the new ids) and `_skipped.csv`.
+
+```bash
+cd ~/master_insert-updation && git pull
+PY=~/dhms-db-export-dic-prod/venv/bin/python; ENV=~/dhms-db-export-dic-prod/.env
+SRC=master_tables_to_push/master_upsert_2026-12-22
+$PY upsert_master_tables.py --source-dir $SRC --env-file $ENV              # dry run
+$PY upsert_master_tables.py --source-dir $SRC --env-file $ENV --execute    # write
+$PY upsert_master_tables.py --source-dir $SRC --env-file $ENV              # verify: 0 updates, 0 inserts
+```
+After `--execute`, the verify run lists the rows it just inserted as *skipped*, because their key is now in the table.
