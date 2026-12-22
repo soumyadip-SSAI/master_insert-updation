@@ -128,7 +128,7 @@ One CSV per table, in the DB-table layout plus an `action` column (`delete` / `i
 ```bash
 SRC=master_tables_to_push/master_delete_insert_2026-12-22_pb2004
 $PY delete_insert_rows.py --file $SRC/1_master_survey_vendor_upc.csv --expected-delete 11 --expected-insert 11 --env-file $ENV
-$PY delete_insert_rows.py --file $SRC/2_master_project_state.csv --expected-delete 1 --expected-insert 1 --env-file $ENV
+$PY delete_insert_rows.py --file $SRC/2_master_project_state.csv --expected-delete 1 --expected-insert 0 --env-file $ENV
 $PY delete_insert_rows.py --file $SRC/3_master_upc_project.csv --expected-delete 1 --expected-insert 0 --env-file $ENV
 ```
 (each first as a dry run, then again with `--execute`).
