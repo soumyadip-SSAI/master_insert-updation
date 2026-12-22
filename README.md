@@ -62,7 +62,8 @@ To add a table, write a module with a `LinkTable` and register it in `vendor_pus
 
 # Master tables: update by id, insert without id (`upsert_master_tables.py`)
 
-For `master_ae_ie`, `master_contractor`, `master_piu`, `master_piu_region` and `master_piu_zone`, in that order.
+For `master_ae_ie`, `master_contractor`, `master_piu`, `master_piu_region`, `master_piu_zone` and `master_upc_project`,
+in that order.
 The source is a folder of `<table>.csv` files in the DB-table layout (e.g. `master_tables_to_push/master_upsert_2026-12-22/`).
 A table without a CSV there is left out; `--table` picks tables.
 
@@ -71,12 +72,19 @@ A table without a CSV there is left out; `--table` picks tables.
 | `id` given | That DB row gets the CSV value of every column that differs; `updated_at = now()`. Columns not in the CSV are left alone. An id that is not in the table stops the run. |
 | `id` empty | Inserted with the CSV columns that have a value; the DB fills `id`, `created_at`, `updated_at`. If its key is already in the table it is skipped (listed in `<table>_skipped.csv` with `existing_id`). |
 
-- **Keys:** `ae_ie_name`, `contractor_name`, `piu_name`, `piu_id + region_id`, `piu_id + zone_id + source_system`
+- **Keys:** `ae_ie_name`, `contractor_name`, `piu_name`, `piu_id + region_id`, `piu_id + zone_id + source_system`, `upc`
   (trimmed, single-spaced, case-insensitive). A key twice in one CSV is an error.
 - **Compared by column type:** booleans in any spelling (`True` / `t` / `1`), UUIDs in any case, numbers as numbers,
-  text trimmed and single-spaced (empty = NULL). A case change in text counts as a change. `created_at` /
-  `updated_at` in the CSV are never sent.
-- **References:** `piu_id` must be in `master_piu`, `region_id` in `master_region_zone`, `zone_id` in `master_zone`.
+  dates as dates (CSV `YYYY-MM-DD`, `DD-MM-YYYY` or `DD/MM/YYYY`, never month first), text trimmed and
+  single-spaced (empty = NULL). A case change in text counts as a change. `created_at` / `updated_at` in the CSV are
+  never sent. Every CSV value that does not fit its DB column type is listed, then the run stops.
+- **Not sent:** `master_upc_project` `raw_data`, `datalake_synced_at`, `is_dl_mapped`, `is_clean_data` (kept by the
+  datalake sync).
+- **New columns:** a CSV column the DB table lacks stops the run. Columns declared in `tables.py` `new_columns`
+  (`master_upc_project.pavement_type varchar`) are added, nullable with no default, when the run has `--add-columns`,
+  inside the same transaction (a dry run rolls the column back too).
+- **References:** `piu_id` must be in `master_piu`, `region_id` in `master_region_zone`, `zone_id` in `master_zone`;
+  `master_upc_project` also `state_id` (`master_state`), `contractor_id`, `ae_ie_id`, `nsv/dams/das_zone_id`.
 - **One transaction** for all tables. A dry run (the default) rolls back; `--execute` commits. Any error rolls back
   everything.
 - **Reports** go to `push_reports/<UTC stamp>_upsert_<dry_run|execute>/`. That holds `run.log`, and per table
@@ -92,3 +100,9 @@ $PY upsert_master_tables.py --source-dir $SRC --env-file $ENV --execute    # wri
 $PY upsert_master_tables.py --source-dir $SRC --env-file $ENV              # verify: 0 updates, 0 inserts
 ```
 After `--execute`, the verify run lists the rows it just inserted as *skipped*, because their key is now in the table.
+
+`master_upc_project` (2026-12-22: 935 updated, 975 inserted, new column `pavement_type`):
+```bash
+SRC=master_tables_to_push/master_upc_project_2026-12-22
+$PY upsert_master_tables.py --source-dir $SRC --env-file $ENV --table master_upc_project --add-columns
+```

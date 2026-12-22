@@ -7,7 +7,10 @@ CSV (every column as text; blank lines skipped):
              tool fills them when the column has no default). A new row whose key (UpsertTable.key) is already in
              the table is skipped and reported, never inserted twice.
 Values are compared by column type: booleans in any spelling (True / t / 1), UUIDs in any case, numbers as numbers,
-text trimmed and single-spaced (empty = NULL). created_at / updated_at from the CSV are never sent.
+dates as dates (CSV YYYY-MM-DD, DD-MM-YYYY or DD/MM/YYYY - never month first - sent as YYYY-MM-DD), text trimmed and
+single-spaced (empty = NULL). created_at / updated_at and UpsertTable.skip columns from the CSV are never sent.
+A CSV column the DB table lacks stops the run, unless it is one of the table's declared new_columns and the run
+is given add_columns (--add-columns): then it is added (nullable, no default) in the same transaction first.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import decimal
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,12 +76,38 @@ def to_value(value, data_type: str, column: str):
             return str(uuid.UUID(s))
         except ValueError as e:
             raise ValueError(f"column {column}: {value!r} is not a UUID") from e
+    if data_type == "date":
+        return to_date(value, s, column)
+    if data_type.startswith("timestamp"):
+        if isinstance(value, dt.datetime):
+            return value
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}([ T].*)?", s):
+            return pd.Timestamp(s).to_pydatetime()
+        raise ValueError(f"column {column}: {value!r} is not an ISO timestamp (YYYY-MM-DD ...)")
     if data_type in NUMBER_TYPES:
         try:
             return decimal.Decimal(s).normalize()
         except decimal.InvalidOperation as e:
             raise ValueError(f"column {column}: {value!r} is not a number") from e
     return s
+
+
+DATE_FORMATS = ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y")      # ISO, or day first; never month first
+
+
+def to_date(value, text_value: str, column: str) -> dt.date:
+    """A date column: a DB date as is; CSV text YYYY-MM-DD, DD-MM-YYYY or DD/MM/YYYY (a time part is dropped)."""
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    head = text_value.split(" ")[0].split("T")[0]
+    for fmt in DATE_FORMATS:
+        try:
+            return dt.datetime.strptime(head, fmt).date()
+        except ValueError:
+            pass
+    raise ValueError(f"column {column}: {value!r} is not YYYY-MM-DD, DD-MM-YYYY or DD/MM/YYYY")
 
 
 def key_text(values) -> tuple:
@@ -119,7 +149,10 @@ def prepare(table: UpsertTable, df: pd.DataFrame, source: str) -> Prepared:
     missing = [c for c in ("id", *table.key) if c not in df.columns]
     if missing:
         raise ValueError(f"{source}: missing column(s) {missing}")
-    columns = [c for c in df.columns if c not in SYSTEM_COLUMNS]
+    skipped = [c for c in df.columns if c in table.skip]
+    if skipped:
+        log.info("%s: column(s) %s are not sent (kept by the DB)", source, ", ".join(skipped))
+    columns = [c for c in df.columns if c not in SYSTEM_COLUMNS and c not in table.skip]
     updates, inserts, ids, keys = [], [], set(), {}
     for i, rec in enumerate(df.to_dict("records")):
         line = i + 2                                  # header = line 1
@@ -180,16 +213,40 @@ def _plain(row) -> dict:
     return out
 
 
-def push(conn, schema: str, p: Prepared) -> Result:
-    """Updates, then inserts, for one table on an open connection (the caller commits or rolls back)."""
+def push(conn, schema: str, p: Prepared, add_columns: bool = False) -> Result:
+    """Updates, then inserts, for one table on an open connection (the caller commits or rolls back).
+    add_columns: first add the table's declared new_columns that the DB table lacks (same transaction)."""
     t = p.table
     info = column_info(conn, schema, t.table)
+    declared = dict(t.new_columns)
+    to_add = [c for c in p.columns if c not in info and c in declared]
+    if to_add and add_columns:
+        for c in to_add:
+            log.info("%s: ADD COLUMN %s %s (nullable, no default)", t.table, c, declared[c])
+            conn.execute(text(f"ALTER TABLE {_q(schema)}.{_q(t.table)} ADD COLUMN {_q(c)} {declared[c]}"))
+        info = column_info(conn, schema, t.table)
+    elif to_add:
+        raise ValueError(f"{t.table}: CSV column(s) {to_add} not in the DB table yet: run with --add-columns "
+                         f"to add them ({', '.join(f'{c} {declared[c]}' for c in to_add)})")
     unknown = [c for c in p.columns if c not in info]
     if unknown:
         raise ValueError(f"{t.table}: CSV column(s) {unknown} not in the DB table")
     types = {c: info[c][0] for c in info}
     tbl = f"{_q(schema)}.{_q(t.table)}"
     res = Result(csv_rows=len(p.updates) + len(p.inserts), id_rows=len(p.updates))
+
+    # every CSV value must fit its DB column type: list all that don't (not only the first) and stop
+    bad = []
+    for r in p.updates + p.inserts:
+        for c in p.columns:
+            try:
+                to_value(r[c], types[c], c)
+            except ValueError:
+                bad.append(f"{' / '.join(str(r[k]) for k in t.key)}: {c} = {str(r[c])[:60]!r} ({types[c]})")
+    if bad:
+        for b in bad[:60]:
+            log.error("  %s", b)
+        raise ValueError(f"{t.table}: {len(bad)} CSV value(s) do not fit their DB column type (listed above)")
 
     db = {str(r["id"]): dict(r) for r in conn.execute(text(f"SELECT * FROM {tbl}")).mappings()}
     res.db_rows_before = len(db)

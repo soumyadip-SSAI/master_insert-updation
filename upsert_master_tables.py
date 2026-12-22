@@ -55,6 +55,9 @@ def main(argv=None) -> None:
     parser.add_argument("--table", action="append", choices=list(TABLES),
                         help="Table to push; repeat for several. Default: every table with a CSV.")
     parser.add_argument("--execute", action="store_true", help="Commit. Without this flag it is a dry run.")
+    parser.add_argument("--add-columns", action="store_true",
+                        help="Add a table's declared new columns (tables.py new_columns) the DB table lacks, in the "
+                             "same transaction (a dry run rolls them back too).")
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env",
                         help="File with the DB_ settings (default: %(default)s)")
     parser.add_argument("--report-dir", type=Path, default=ROOT / "push_reports",
@@ -94,7 +97,7 @@ def main(argv=None) -> None:
             try:
                 for t in tables:
                     log.info("---- %s", t)
-                    results[t] = push(conn, cfg.db_schema, prepared[t])
+                    results[t] = push(conn, cfg.db_schema, prepared[t], args.add_columns)
                 if args.execute:
                     trans.commit()
                 else:
