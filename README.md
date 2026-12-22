@@ -132,3 +132,22 @@ $PY delete_insert_rows.py --file $SRC/2_master_project_state.csv --expected-dele
 $PY delete_insert_rows.py --file $SRC/3_master_upc_project.csv --expected-delete 1 --expected-insert 0 --env-file $ENV
 ```
 (each first as a dry run, then again with `--execute`).
+
+**Updates (`action` = `update`, since 2026-12-23):** the row needs its `id` and `changed_columns` (comma-separated).
+Only those columns are compared and sent (empty cell = NULL, `updated_at = now()` when the table has it); the key
+columns in the CSV (`upc`, `vendor_id + upc_project_id`, ...) must equal the DB row; a column already equal is left
+alone. After the UPDATE every sent cell must hold the CSV value (a trigger that overwrites it stops the run).
+Order in one run: deletes, updates, inserts. `--expected-delete / --expected-update / --expected-insert` default to 0
+and must equal the CSV counts. Reports add `<table>_before_update.csv` (backup) and `<table>_changes.csv`.
+A trailing ` 1` in the file name is ignored (`"6_master_survey_vendor_upc 1.csv"` -> `master_survey_vendor_upc`).
+
+2026-12-23 batch (`master_tables_to_push/master_updates_2026-12-23/`), one file at a time, dry run then `--execute`:
+```bash
+SRC=master_tables_to_push/master_updates_2026-12-23
+$PY delete_insert_rows.py --file $SRC/1_master_upc_project.csv --expected-update 25 --env-file $ENV         # nsv_zone_id -> E
+$PY delete_insert_rows.py --file $SRC/2_master_piu_region.csv --expected-insert 12 --env-file $ENV
+$PY delete_insert_rows.py --file $SRC/3_master_piu_zone.csv --expected-insert 36 --env-file $ENV
+$PY delete_insert_rows.py --file $SRC/4_master_survey_vendor_piu.csv --expected-insert 14 --env-file $ENV
+$PY delete_insert_rows.py --file $SRC/5_master_survey_vendor_zone.csv --expected-insert 1 --env-file $ENV
+$PY delete_insert_rows.py --file $SRC/6_master_survey_vendor_upc.csv --expected-update 1 --expected-insert 1494 --env-file $ENV
+```

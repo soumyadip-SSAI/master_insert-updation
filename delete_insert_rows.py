@@ -1,25 +1,35 @@
-"""Delete rows by id, then insert rows, in one master table, from ONE CSV with an `action` column (delete / insert).
+"""Apply an action file to one master table: delete rows by id, update rows by id, insert rows, from ONE CSV with an
+`action` column (delete / update / insert).
 
-Dry run is the default: everything really runs inside ONE transaction (checks, DELETE, INSERT, RETURNING) and is then
-rolled back. With --execute the same transaction is committed.
+Dry run is the default: everything really runs inside ONE transaction (checks, DELETE, UPDATE, INSERT, RETURNING) and
+is then rolled back. With --execute the same transaction is committed.
 
     python delete_insert_rows.py --file <dir>/1_master_survey_vendor_upc.csv --expected-delete 11 --expected-insert 11
-    python delete_insert_rows.py --file ... --expected-delete 11 --expected-insert 11 --execute
+    python delete_insert_rows.py --file <dir>/1_master_upc_project.csv --expected-update 25
+    python delete_insert_rows.py --file ... --execute
     ... --env-file ~/dhms-db-export-dic-prod/.env
 
-Table: --table, else the file name without a leading "<n>_" and ".csv" (1_master_survey_vendor_upc.csv ->
-master_survey_vendor_upc). Columns `action`, `changed_columns`, `ref_upc` are notes and never sent.
+Table: --table, else the file name without a leading "<n>_", a trailing " <n>" and ".csv"
+(1_master_survey_vendor_upc.csv / "6_master_survey_vendor_upc 1.csv" -> master_survey_vendor_upc).
+Columns `action`, `changed_columns`, `ref_upc` are notes and never sent as such.
 
+Order: deletes, then updates, then inserts.
 delete rows  need an id. Every id must be in the table, and every other filled CSV cell (not created_at /
              updated_at) must equal the DB value, else the run stops: the CSV must describe the row it deletes.
              Rows in other tables that point at a deleted id (foreign keys) are counted first; any found -> stop
              (a RESTRICT key would refuse the DELETE, a CASCADE / SET NULL key would change other tables silently).
+update rows  need an id and `changed_columns` (comma-separated). Only those columns are compared and sent (an empty
+             cell = NULL); updated_at = now() when the table has it. The id must be in the table and the key columns
+             (KEYS below) in the CSV must equal the DB row, else the run stops. A listed column already equal to the
+             CSV is left alone (counted as unchanged).
 insert rows  have no id. The filled cells are inserted; the DB fills id / created_at / updated_at. A row whose key
-             (KEYS below) is already in the table after the deletes, or twice in the CSV, stops the run.
-The run stops when the deleted / inserted counts are not exactly --expected-delete / --expected-insert.
+             is already in the table (after the deletes / updates), or twice in the CSV, stops the run.
+The run stops when the CSV counts are not exactly --expected-delete / --expected-update / --expected-insert
+(default 0 each).
 
 Each run writes push_reports/<UTC stamp>_delete_insert_<table>_<dry_run|execute>/: run.log, <table>_deleted.csv
-(full DB rows before the DELETE = backup) and <table>_inserted.csv (rows the INSERT returned, with the new ids).
+(full DB rows before the DELETE = backup), <table>_before_update.csv (full DB rows before the UPDATE = backup),
+<table>_changes.csv (id, column, old, new) and <table>_inserted.csv (rows the INSERT returned, with the new ids).
 """
 
 from __future__ import annotations
@@ -46,7 +56,10 @@ KEYS = {
     "master_survey_vendor_upc": ("vendor_id", "upc_project_id"),
     "master_survey_vendor_piu": ("vendor_id", "piu_id"),
     "master_survey_vendor_ro": ("vendor_id", "region_id"),
+    "master_survey_vendor_zone": ("vendor_id", "zone_id"),
     "master_project_state": ("project_id", "state_id"),
+    "master_piu_region": ("piu_id", "region_id"),
+    "master_piu_zone": ("piu_id", "zone_id", "source_system"),
     "master_upc_project": ("upc",),
 }
 REF_TIMEOUT = "60s"                      # per foreign-key count; a timeout stops the run (nothing written)
@@ -89,12 +102,17 @@ def same(db_value, csv_value: str) -> bool:
     return a.lower() == b.lower()
 
 
+def norm_key(values) -> tuple:
+    return tuple("" if v is None else str(v).strip().lower() for v in values)
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--file", type=Path, required=True, help="CSV with an action column (delete / insert)")
-    parser.add_argument("--table", help="Default: from the file name (leading '<n>_' and '.csv' removed)")
-    parser.add_argument("--expected-delete", type=int, required=True, help="rows the DELETE must remove")
-    parser.add_argument("--expected-insert", type=int, required=True, help="rows the INSERT must add")
+    parser.add_argument("--file", type=Path, required=True, help="CSV with an action column (delete / update / insert)")
+    parser.add_argument("--table", help="Default: from the file name (leading '<n>_', trailing ' <n>', '.csv' removed)")
+    parser.add_argument("--expected-delete", type=int, default=0, help="delete rows in the CSV (default 0)")
+    parser.add_argument("--expected-update", type=int, default=0, help="update rows in the CSV (default 0)")
+    parser.add_argument("--expected-insert", type=int, default=0, help="insert rows in the CSV (default 0)")
     parser.add_argument("--execute", action="store_true", help="Commit. Without this flag it is a dry run.")
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env",
                         help="File with the DB_ settings (default: %(default)s)")
@@ -103,7 +121,7 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
 
     path = args.file.expanduser()
-    table = args.table or re.sub(r"^\d+_", "", path.stem)
+    table = args.table or re.sub(r"\s+\d+$", "", re.sub(r"^\d+_", "", path.stem)).strip()
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", table):
         raise SystemExit(f"Bad table name: {table}")
     mode = "EXECUTE" if args.execute else "DRY RUN"
@@ -116,28 +134,43 @@ def main(argv=None) -> None:
     if "action" not in df.columns or "id" not in df.columns:
         raise SystemExit(f"{path.name}: needs the columns id and action")
     df["action"] = df["action"].str.lower()
-    bad = sorted(set(df["action"]) - {"delete", "insert"})
+    bad = sorted(set(df["action"]) - {"delete", "update", "insert"})
     if bad:
-        raise SystemExit(f"{path.name}: action must be delete or insert, found {bad}")
-    deletes, inserts = df[df.action == "delete"], df[df.action == "insert"]
-    if (deletes["id"] == "").any():
-        raise SystemExit(f"{path.name}: {int((deletes['id'] == '').sum())} delete row(s) without id")
-    if deletes["id"].str.lower().duplicated().any():
-        raise SystemExit(f"{path.name}: the same id twice among the delete rows")
+        raise SystemExit(f"{path.name}: action must be delete, update or insert, found {bad}")
+    deletes, updates, inserts = (df[df.action == a] for a in ("delete", "update", "insert"))
+    for name, part in (("delete", deletes), ("update", updates)):
+        if (part["id"] == "").any():
+            raise SystemExit(f"{path.name}: {int((part['id'] == '').sum())} {name} row(s) without id")
+    touched = pd.concat([deletes["id"], updates["id"]]).str.lower()
+    if touched.duplicated().any():
+        raise SystemExit(f"{path.name}: the same id twice among the delete / update rows")
     if (inserts["id"] != "").any():
         raise SystemExit(f"{path.name}: {int((inserts['id'] != '').sum())} insert row(s) with an id (the DB makes it)")
     data_cols = [c for c in df.columns if c not in NOTE_COLUMNS]
     keys = KEYS.get(table, ())
+    upd_cols = {}
+    if len(updates):
+        if "changed_columns" not in df.columns:
+            raise SystemExit(f"{path.name}: update rows need the column changed_columns")
+        for rec in updates.to_dict("records"):
+            listed = [c.strip() for c in rec["changed_columns"].split(",") if c.strip()]
+            wrong = [c for c in listed if c not in data_cols or c in SYSTEM_COLUMNS]
+            if not listed or wrong:
+                raise SystemExit(f"{path.name}: update id {rec['id']}: changed_columns {rec['changed_columns']!r} "
+                                 f"must name CSV data columns (not {sorted(SYSTEM_COLUMNS)}); bad: {wrong}")
+            upd_cols[rec["id"].lower()] = listed
     log.info("Mode: %s | table %s | from %s", mode, table, path)
-    log.info("CSV: %d delete row(s), %d insert row(s) | expected %d / %d | insert key: %s", len(deletes), len(inserts),
-             args.expected_delete, args.expected_insert, ", ".join(keys) or "(none)")
-    if not (len(deletes) == args.expected_delete and len(inserts) == args.expected_insert):
+    log.info("CSV: %d delete, %d update, %d insert row(s) | expected %d / %d / %d | key: %s", len(deletes),
+             len(updates), len(inserts), args.expected_delete, args.expected_update, args.expected_insert,
+             ", ".join(keys) or "(none)")
+    if not (len(deletes) == args.expected_delete and len(updates) == args.expected_update
+            and len(inserts) == args.expected_insert):
         raise SystemExit("The CSV row counts are not the expected ones: nothing sent to the DB.")
     if keys and len(inserts):
         missing = [k for k in keys if k not in inserts.columns or (inserts[k] == "").any()]
         if missing:
             raise SystemExit(f"{path.name}: insert rows need the key column(s) {missing} filled")
-        if inserts.duplicated(subset=list(keys)).any():
+        if inserts.assign(**{k: inserts[k].str.lower() for k in keys}).duplicated(subset=list(keys)).any():
             raise SystemExit(f"{path.name}: the same key ({', '.join(keys)}) twice among the insert rows")
 
     cfg = load_config(args.env_file.expanduser())
@@ -146,7 +179,8 @@ def main(argv=None) -> None:
         raise SystemExit(f"Bad schema name: {schema}")
     log.info("DB: %s@%s:%s/%s schema %s", cfg.db_user, cfg.db_host, cfg.db_port, cfg.db_name, schema)
     qt = f'"{schema}"."{table}"'
-    deleted_rows, inserted_rows = [], []
+    deleted_rows, before_rows, changes, inserted_rows = [], [], [], []
+    unchanged = 0
     engine = get_engine(cfg)
     try:
         with engine.connect() as conn:
@@ -178,7 +212,7 @@ def main(argv=None) -> None:
                             if c in SYSTEM_COLUMNS or rec[c] == "":
                                 continue
                             if not same(row[c], rec[c]):
-                                diffs.append(f"{rec['id']} {c}: DB {row[c]!s} | CSV {rec[c]}")
+                                diffs.append(f"{rec['id']} {c}: DB {row[c]} | CSV {rec[c]}")
                     if diffs:
                         raise ValueError(f"{len(diffs)} delete cell(s) differ from the DB row (wrong row?):\n  "
                                          + "\n  ".join(diffs[:30]))
@@ -224,16 +258,60 @@ def main(argv=None) -> None:
                         raise ValueError(f"DELETE removed {res.rowcount}, expected {args.expected_delete}")
                     log.info("DELETE %s: %d row(s)", table, res.rowcount)
 
-                # ---- 3. insert rows: key not in the table (after the deletes)
+                # ---- 3. update rows: exist, key matches, only the changed_columns are sent
+                uids = updates["id"].str.lower().tolist()
+                if uids:
+                    db = {str(r["id"]).lower(): dict(r) for r in conn.execute(text(
+                        f"SELECT * FROM {qt} WHERE id = ANY(CAST(:ids AS uuid[])) FOR UPDATE"),
+                        {"ids": uids}).mappings()}
+                    absent = [i for i in uids if i not in db]
+                    if absent:
+                        raise ValueError(f"{len(absent)} update id(s) not in {table}: {absent}")
+                    wrong = [f"{rec['id']} {k}: DB {db[rec['id'].lower()][k]} | CSV {rec[k]}"
+                             for rec in updates.to_dict("records") for k in keys
+                             if k in data_cols and not same(db[rec["id"].lower()][k], rec[k])]
+                    if wrong:
+                        raise ValueError(f"{len(wrong)} update key cell(s) differ from the DB row (wrong row?):\n  "
+                                         + "\n  ".join(wrong[:30]))
+                    touch = ", updated_at = now()" if "updated_at" in cols else ""
+                    for rec in updates.to_dict("records"):
+                        uid = rec["id"].lower()
+                        row = db[uid]
+                        diff = [c for c in upd_cols[uid] if not same(row[c], rec[c])]
+                        if not diff:
+                            unchanged += 1
+                            continue
+                        before_rows.append(row)
+                        changes += [{"id": uid, "key": " | ".join(str(row[k]) for k in keys if k in row),
+                                     "column": c, "old": row[c], "new": rec[c]} for c in diff]
+                        sets = ", ".join(f'"{c}" = :{c}' for c in diff)
+                        params = {c: (rec[c] if rec[c] != "" else None) for c in diff}
+                        params["_id"] = uid
+                        res = conn.execute(text(f"UPDATE {qt} SET {sets}{touch} WHERE id = CAST(:_id AS uuid)"),
+                                           params)
+                        if not res.rowcount == 1:
+                            raise ValueError(f"UPDATE id {uid} touched {res.rowcount} rows")
+                    after = {str(r["id"]).lower(): dict(r) for r in conn.execute(text(
+                        f"SELECT * FROM {qt} WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": uids}).mappings()}
+                    not_set = [f"{ch['id']} {ch['column']}: now {after[ch['id']][ch['column']]} | CSV {ch['new']}"
+                               for ch in changes if not same(after[ch["id"]][ch["column"]], ch["new"])]
+                    if not_set:                                     # e.g. a trigger overwrote the value
+                        raise ValueError(f"{len(not_set)} updated cell(s) do not hold the CSV value after the UPDATE "
+                                         "(trigger?):\n  " + "\n  ".join(not_set[:30]))
+                    log.info("UPDATE %s: %d row(s) updated (%d cells), %d already equal | columns: %s", table,
+                             len(before_rows), len(changes), unchanged,
+                             ", ".join(sorted({ch["column"] for ch in changes})) or "-")
+
+                # ---- 4. insert rows: key not in the table (after the deletes / updates)
+                existing = set()
+                if keys and len(inserts):
+                    sel = ", ".join(f'CAST("{k}" AS text)' for k in keys)
+                    existing = {norm_key(r) for r in conn.execute(text(f"SELECT {sel} FROM {qt}"))}
                 for rec in inserts.to_dict("records"):
                     values = {c: rec[c] for c in data_cols if c not in SYSTEM_COLUMNS and rec[c] != ""}
-                    if keys:
-                        cond = " AND ".join(f'CAST("{k}" AS text) = :{k}' for k in keys)
-                        hit = conn.execute(text(f"SELECT id FROM {qt} WHERE {cond}"),
-                                           {k: values[k] for k in keys}).scalar()
-                        if hit:
-                            raise ValueError(f"Insert key already in {table}: "
-                                             + ", ".join(f"{k}={values[k]}" for k in keys) + f" (id {hit})")
+                    if keys and norm_key(values[k] for k in keys) in existing:
+                        raise ValueError(f"Insert key already in {table}: "
+                                         + ", ".join(f"{k}={values[k]}" for k in keys))
                     names = ", ".join(f'"{c}"' for c in values)
                     marks = ", ".join(f":{c}" for c in values)
                     new = conn.execute(text(f"INSERT INTO {qt} ({names}) VALUES ({marks}) RETURNING *"),
@@ -241,7 +319,7 @@ def main(argv=None) -> None:
                     inserted_rows.append(dict(new))
                 if not len(inserted_rows) == args.expected_insert:
                     raise ValueError(f"INSERT added {len(inserted_rows)}, expected {args.expected_insert}")
-                if inserts.shape[0]:
+                if len(inserts):
                     log.info("INSERT %s: %d row(s), columns sent: %s", table, len(inserted_rows),
                              ", ".join(c for c in data_cols if c not in SYSTEM_COLUMNS and (inserts[c] != "").any()))
                 rows_after = conn.execute(text(f"SELECT count(*) FROM {qt}")).scalar()
@@ -258,11 +336,12 @@ def main(argv=None) -> None:
     finally:
         engine.dispose()
 
-    for name, rows in (("deleted", deleted_rows), ("inserted", inserted_rows)):
+    for name, rows in (("deleted", deleted_rows), ("before_update", before_rows), ("changes", changes),
+                       ("inserted", inserted_rows)):
         if rows:
             pd.DataFrame(rows).to_csv(run_dir / f"{table}_{name}.csv", index=False)
     if args.execute:
-        log.info("COMMITTED. Deleted rows (backup): %s_deleted.csv", table)
+        log.info("COMMITTED. Backups: %s_deleted.csv / %s_before_update.csv (when written)", table, table)
     else:
         log.info("DRY RUN: rolled back, nothing saved. Add --execute to write.")
     log.info("Report folder: %s", run_dir)

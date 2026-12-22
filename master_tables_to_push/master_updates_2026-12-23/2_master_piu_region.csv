@@ -1,0 +1,13 @@
+id,piu_id,region_id,is_primary,is_active,created_at,updated_at,action,changed_columns
+,ba8374f3-9b2c-465e-b90e-b9b5bb95cdc1,39fb62c0-3b19-4d5d-8cc5-82bab1024e52,False,True,,,insert,
+,a92bec45-02bf-4491-8b7c-aac2edb4d586,39fb62c0-3b19-4d5d-8cc5-82bab1024e52,False,True,,,insert,
+,5331febb-b749-4be8-b387-ca37d88f3cad,2a2a766f-0ebb-4d09-9671-9a4e55d1e661,False,True,,,insert,
+,c541d1ae-76fc-41dd-9693-0e1c651e65d1,a874a594-3f97-42f4-a114-993e58d757c6,False,True,,,insert,
+,03a4122d-575d-425d-8997-bcafa6e122c7,6383e8b9-fe90-4a14-b794-964e0b7c2dab,False,True,,,insert,
+,9e112ac7-aaa4-4d5d-acd9-86a6e7c03e13,1f05b866-d53d-40ca-b62f-2af4c28bb3a3,False,True,,,insert,
+,d31e4507-2824-46c2-a241-494373f6ebae,263a3337-cac9-409d-b273-62768fdd1851,False,True,,,insert,
+,e4121f29-30aa-4e5e-9f04-2dd4878c7454,5054ef16-3b22-4069-924e-f0800fa0a8ac,False,True,,,insert,
+,328f381b-4a70-4710-bc0c-4715707958de,39fb62c0-3b19-4d5d-8cc5-82bab1024e52,False,True,,,insert,
+,9a8ee4fc-ff82-4fbc-9aa5-4e248b89ffd3,74f303b1-f9cd-4fbf-9df0-e86940df0d32,False,True,,,insert,
+,faf6bc78-4c0d-46a1-b88b-6684dea2d5ae,39fb62c0-3b19-4d5d-8cc5-82bab1024e52,False,True,,,insert,
+,f4bd9385-5b99-4d8e-be00-1baa860e4f0c,c9a2359a-7e7a-4c10-a8dd-5bea20c9e3fe,False,True,,,insert,
