@@ -8,6 +8,7 @@
 !/push_vendor_tables.py
 !/vendor_push/
 !/upsert_master_tables.py
+!/delete_insert_rows.py
 !/master_upsert/
 !/master_tables_to_push/
 

@@ -1,0 +1,3 @@
+id,project_id,state_id,is_primary,is_active,created_at,updated_at,action,changed_columns,ref_upc
+2314a9e8-e40e-4622-96dd-385f6f7d92b7,2695c021-06df-4b9f-8a48-34c780b586cf,ff939dae-1f43-4241-aeff-e0a3c232534a,True,True,2026-12-08 20:11:51.384598+00:00,2026-12-08 20:11:51.384598+00:00,delete,,N/04003/2004/PB
+,6b92231e-5794-4896-ab78-8b00dbe75bcb,ff939dae-1f43-4241-aeff-e0a3c232534a,True,True,,,insert,,N/04003/02004/PB

@@ -106,3 +106,29 @@ After `--execute`, the verify run lists the rows it just inserted as *skipped*, 
 SRC=master_tables_to_push/master_upc_project_2026-12-22
 $PY upsert_master_tables.py --source-dir $SRC --env-file $ENV --table master_upc_project --add-columns
 ```
+
+
+# Delete, then insert, from an `action` file (`delete_insert_rows.py`)
+
+One CSV per table, in the DB-table layout plus an `action` column (`delete` / `insert`). The notes columns
+`action`, `changed_columns`, `ref_upc` are never sent. The table comes from the file name without a leading `<n>_`
+(`1_master_survey_vendor_upc.csv` -> `master_survey_vendor_upc`), or `--table`.
+
+| CSV row | What happens |
+|---|---|
+| `delete` (id given) | The id must be in the table, and every other filled cell (not `created_at` / `updated_at`) must equal the DB row, so the CSV really describes the row it deletes. Rows of other tables that point at the id (foreign keys) are counted first: any found (or a count that times out) stops the run. Then `DELETE` by id. |
+| `insert` (id empty) | The filled cells are inserted; the DB fills `id`, `created_at`, `updated_at`. A key already in the table after the deletes (`vendor_id + upc_project_id`, `project_id + state_id`, `upc`, ...) or twice in the CSV stops the run. |
+
+- Deletes run first, then inserts, in **one transaction**. `--expected-delete` / `--expected-insert` are required:
+  any other count stops the run. Dry run by default (rolled back); `--execute` commits.
+- Reports: `push_reports/<UTC stamp>_delete_insert_<table>_<dry_run|execute>/` with `run.log`,
+  `<table>_deleted.csv` (the full DB rows before the delete = backup) and `<table>_inserted.csv` (the new ids).
+
+2026-12-22, duplicate N/04003/2004/PB (id 2695c021) -> N/04003/02004/PB (id 6b92231e), one file at a time, in order:
+```bash
+SRC=master_tables_to_push/master_delete_insert_2026-12-22_pb2004
+$PY delete_insert_rows.py --file $SRC/1_master_survey_vendor_upc.csv --expected-delete 11 --expected-insert 11 --env-file $ENV
+$PY delete_insert_rows.py --file $SRC/2_master_project_state.csv --expected-delete 1 --expected-insert 1 --env-file $ENV
+$PY delete_insert_rows.py --file $SRC/3_master_upc_project.csv --expected-delete 1 --expected-insert 0 --env-file $ENV
+```
+(each first as a dry run, then again with `--execute`).
