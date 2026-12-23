@@ -1,0 +1,7 @@
+action,id,upc,chainage_from_km,chainage_to_km,start_lat,start_lng,end_lat,end_lng,changed_columns
+update,7fb92bd4-9a22-4306-ac30-0690f19b147d,N/04023/07002/MH,390,457.231,20.38350,75.04876,20.87293,74.78328,"chainage_from_km,chainage_to_km,start_lat,start_lng,end_lat,end_lng"
+update,3ba3d6bb-4efa-48cf-a339-6a2a085afcca,N/04018/03004/CG,42.8,99.5,20.7170215,81.77095,20.2216255,81.76555,"chainage_from_km,chainage_to_km,start_lat,start_lng,end_lat,end_lng"
+update,aa8bc32a-1167-4810-9dac-bded7207d62c,N/07083/01001/AP,0.312,3.8,17.7114175,83.2935199,17.6946576,83.2960572,"chainage_from_km,chainage_to_km,start_lat,start_lng,end_lat,end_lng"
+update,4b3e65ec-3054-4738-87ba-3a5492dfadc2,N/02005/12001/BR,786,978.4,25.272011,82.857657,24.680439,84.525317,"chainage_from_km,chainage_to_km,start_lat,start_lng,end_lat,end_lng"
+update,a9fb4e10-e4fa-4857-992f-7925ce103a2a,N/04004/01006/MP,0,125.4,26.123644,78.214989,25.356398,77.630615,"chainage_from_km,chainage_to_km,start_lat,start_lng,end_lat,end_lng"
+update,579baf4e-4a85-4cdd-b12d-fc8121a08b4e,N/07013/04001/UP,,,27.596665,81.579792,28.018069,81.599793,"start_lat,start_lng,end_lat,end_lng"
