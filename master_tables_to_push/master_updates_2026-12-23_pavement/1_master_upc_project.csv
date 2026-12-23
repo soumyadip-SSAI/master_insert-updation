@@ -1,0 +1,4 @@
+action,id,upc,pavement_type,changed_columns
+update,6134acd9-b89f-4074-bb95-26fc09f9b621,N/09012/01002/RJ,Hybrid,pavement_type
+update,ebee00a8-433e-4b7c-b6cf-74002154fff6,N/02001/13003/GJ,Hybrid,pavement_type
+update,a7901a65-788f-4974-ba0f-18aa0f729206,N/02001/15004/GJ,Hybrid,pavement_type
